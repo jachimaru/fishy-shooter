@@ -1,8 +1,12 @@
-import { setLevelBGM, levelBGM, startBGM, finishSFX, hitSFX, selectSFX, pauseSFX, gameoverBGM } from './audio.js';
-import { initInput, input, moveRight, moveLeft, moveUp, moveDown, dashButton, pauseButton, gameReset, shootButton } from './input.js';
+import { setLevelBGM, levelBGM, startBGM, finishSFX, hitSFX, selectSFX, pauseSFX, gameoverBGM, createSfx, setBgmDucked } from './audio.js';
+import { initInput, updateGamepad, input, moveRight, moveLeft, moveUp, moveDown, dashButton, pauseButton, gameReset, shootButton } from './input.js';
 import { state, spawningState } from './state.js';
-import { initUI, setAbilityIcon, setShootIcon, setCountdown, dashImage, flipTurnImage, rollImage, bulletImage, laserImage, biteImage, moveAbilityX, moveAbilityY, shootAbilityX, shootAbilityY, mouthSelect, moveSelect, countdownNumber, SelectionScreen, AbilityIcon, drawPause, drawStartScreen, drawUI } from './ui.js';
+import { initUI, setAbilityIcon, setShootIcon, setCountdown, dashImage, flipTurnImage, rollImage, bulletImage, laserImage, biteImage, moveAbilityX, moveAbilityY, shootAbilityX, shootAbilityY, mouthSelect, moveSelect, upgradeSelect, countdownNumber, SelectionScreen, AbilityIcon, drawPause, drawUI } from './ui.js';
 import { initPlayer, targetReticle, Player, triggerDash, playerStats, dash, flipTurn, fins, setPlayer } from './player.js';
+import { createWaveUpgradeOptions, applyWaveUpgrade, resetWaveUpgrades, waveUpgradeStats } from './upgrades.js';
+import { DonPuffioso } from './boss.js';
+import { drawTitleScreen } from './titleScreen.js';
+import { OptionsScreen } from './optionsScreen.js';
 const canvas = document.getElementById('canvas1');
 const ctx = canvas.getContext('2d');
 canvas.width = 800;
@@ -20,6 +24,7 @@ document.addEventListener('click', mouseClickHandler);
 
 initInput(canvas);
 initUI(canvas, ctx);
+const optionsScreen = new OptionsScreen(canvas, ctx);
 initPlayer(canvas, ctx);
 let player = new Player();
 setPlayer(player);
@@ -39,40 +44,45 @@ let waveOverlayStart = 0
 //player bullet variables
 let filterMouth = true;
 let bulletSpeed = 1.75;
-let bulletRadius = 20;
 let bulletDistance = 200;
-let bulletDamage = 2;
 let bulletForgiveness = 10; //increases hitbox of bullets.
 let bulletSpawnTimer = null;
 let nextShootTime = 0;
-let bulletCooldown = 400;
 
 //player laser variables
 let proboscusMouth = false;
 let laserSpeed = 10;
-let laserWidth = 20;
 let laserDistance = 500;
 let laserDuration = 400;
-let laserDamage = 1;
 let laserSpawnTimer = null;
 let nextLaserTime = 0;
-let laserCooldown = 750;
 
 //player bite variables
 let mandibleMouth = false;
 let biteSpeed = 9;
-let biteRadius = 20;
-let biteDistance = 50;
-let biteDamage = 3;
 let biteSpawnTimer = null;
 let nextBiteTime = 0;
-let biteCooldown = 600;
 
 //enemy handling
 let isShooting = false;
+let mouseShootPressed = false;
+let ignoreNextMouseClick = false;
+let gamepadShootHeld = false;
+let gamepadConfirmHeld = false;
+let gamepadLeftBumperHeld = false;
+let gamepadRightBumperHeld = false;
+let gamepadDpadLeftHeld = false;
+let gamepadDpadRightHeld = false;
 
 
 function keyDownHandler(event) {
+    if (event.code.startsWith('Arrow')) {
+        event.preventDefault();
+    }
+    if (event.code === 'KeyW') input.tankForwardPressed = true;
+    if (event.code === 'KeyS') input.tankBackwardPressed = true;
+    if (event.code === 'KeyA') input.tankTurnLeftPressed = true;
+    if (event.code === 'KeyD') input.tankTurnRightPressed = true;
     if (moveRight.includes(event.code)) {
         input.rightPressed = true;
     } else if (moveLeft.includes(event.code)) {
@@ -89,11 +99,11 @@ function keyDownHandler(event) {
     if (event.code === pauseButton && !input.isPaused) {
         input.isPaused = true;
         pauseSFX.play();
-        levelBGM.volume -= levelBGM.volume / 2;
+        setBgmDucked(true);
         input.pauseStartTime = performance.now();
     } else if (event.code === pauseButton && input.isPaused) {
         input.isPaused = false;
-        levelBGM.volume += levelBGM.volume;
+        setBgmDucked(false);
         let pauseDuration = performance.now() - input.pauseStartTime;
         player.nextMoveTime += pauseDuration;
         playerStats.nextInvuln += pauseDuration;
@@ -102,45 +112,216 @@ function keyDownHandler(event) {
             enemy.nextShootTime += pauseDuration;
             enemy.nextBulletTime += pauseDuration;
         })
+        if (donPuffioso) donPuffioso.resumeAfterPause(pauseDuration);
     }
-    if (event.code === gameReset && state.gameState === 'gameOver'){
+    if (event.code === gameReset) {
+        handleGameReset();
+    }
+}
+
+function handleGameReset() {
+    if (state.gameState === 'gameOver'){
         resetGame();
-    } else if (event.code === gameReset && state.gameState === 'starting'){
-        filterMouth = false;
-        state.gameState = 'playing';
+        return;
+    } else if (state.gameState === 'bossIntro') {
+        startBossFight();
+        return;
+    } else if (state.gameState === 'starting'){
+        return;
+    } else if (state.gameState === 'options') {
+        optionsScreen.activateHovered();
+        return;
     }
-    if (event.code === gameReset && state.levelComplete) {
+    if (state.gameState === 'upgrade') {
+        selectUpgradeOption(upgradeSelect.hoveredOption);
+        return;
+    }
+    if (state.levelComplete) {
         levelBGM.pause();
         levelBGM.currentTime = 0;
         goToNextLevel();
+        return;
     }
+    if (!state.mouthChosen) {
+        selectAttackOption(mouthSelect.hoveredOption);
+    } else if (!state.movementChosen) {
+        selectMovementOption(moveSelect.hoveredOption);
+    }
+}
+
+function handleTitleSelection(selection) {
+    stopShooting();
+    bullets = [];
+    if (selection === 'start') {
+        filterMouth = false;
+        mouthSelect.resetSelection();
+        state.gameState = 'playing';
+    } else if (selection === 'options') {
+        optionsScreen.resetSelection();
+        state.gameState = 'options';
+    }
+}
+
+function selectAttackOption(option) {
+    if (state.mouthChosen || !mouthSelect.options[option]) return;
+    selectSFX.play();
+    if (option === 0) {
+        filterMouth = true;
+    } else if (option === 1) {
+        proboscusMouth = true;
+    } else if (option === 2) {
+        mandibleMouth = true;
+    }
+    mouthSelect.selectedOption = option;
+    state.mouthChosen = true;
+    moveSelect.resetSelection();
+}
+
+function selectMovementOption(option) {
+    if (!state.mouthChosen || state.movementChosen || !moveSelect.options[option]) return;
+    selectSFX.play();
+    if (option === 0) {
+        flipTurn.chosen = true;
+    } else if (option === 1) {
+        dash.chosen = true;
+    } else if (option === 2) {
+        fins.chosen = true;
+    }
+    moveSelect.selectedOption = option;
+    state.movementChosen = true;
+    state.initializeGame = true;
+}
+
+function selectUpgradeOption(option) {
+    if (state.gameState !== 'upgrade' || !upgradeSelect.options[option]) return;
+    applyWaveUpgrade(upgradeSelect.options[option]);
+    upgradeSelect.selectedOption = option;
+    selectSFX.play();
+    if (state.levelComplete) {
+        if (state.currentLevel === 1) {
+            startBossIntro();
+        } else {
+            state.gameState = 'levelComplete';
+        }
+        return;
+    }
+    beginWaveCountdown();
+}
+
+function startBossIntro() {
+    stopShooting();
+    bullets = [];
+    enemyBullets = [];
+    enemies = [];
+    playerStats.laserShot = false;
+    player.x = (canvas.width - player.width) / 2;
+    player.y = canvas.height * 0.68;
+    player.centerX = player.x + player.width / 2;
+    player.centerY = player.y + player.height / 2;
+    state.levelComplete = false;
+    donPuffioso = new DonPuffioso(canvas.width, canvas.height);
+    state.gameState = 'bossIntro';
+}
+
+function startBossFight() {
+    if (state.gameState !== 'bossIntro' || !donPuffioso) return;
+    donPuffioso.startFight();
+    state.gameState = 'bossFight';
+    levelBGM.play();
+}
+
+function finishBossFight() {
+    if (!donPuffioso) return;
+    finishSFX.play();
+    donPuffioso = null;
+    bullets = [];
+    enemyBullets = [];
+    enemies = [];
+    goToNextLevel();
 }
 
 
 function mouseDownHandler(event) {
     event.preventDefault();
-    if (state.movementChosen || state.gameState === 'starting') {
-        if (event.button === 0) {
-            if (filterMouth) {
-                acidBubbles();
-            
-            }
-            if (proboscusMouth) {
-                pressureStream();
-            }
-            if (mandibleMouth) {
-                biteAttack();
-            }
-            
-        }
+    if (event.button !== shootButton || mouseShootPressed) return;
+    if (state.gameState === 'starting') ignoreNextMouseClick = true;
+    mouseShootPressed = true;
+    if (!gamepadShootHeld) {
+        startShooting();
     }
 }
 
 function mouseUpHandler(event) {
-    if (event.button === shootButton) {
-        clearInterval(bulletSpawnTimer)
-        clearInterval(laserSpawnTimer)
+    if (event.button !== shootButton) return;
+    mouseShootPressed = false;
+    if (!gamepadShootHeld) stopShooting();
+}
+
+function startShooting() {
+    if (state.gameState === 'starting') {
+        acidBubbles();
+        return;
     }
+    if ((state.gameState !== 'playing' && state.gameState !== 'bossFight') || !state.movementChosen) return;
+    if (filterMouth) acidBubbles();
+    if (proboscusMouth) pressureStream();
+    if (mandibleMouth) biteAttack();
+}
+
+function stopShooting() {
+    clearInterval(bulletSpawnTimer);
+    clearInterval(laserSpawnTimer);
+}
+
+function updateGamepadShooting() {
+    if (input.gamepadShootPressed === gamepadShootHeld) return;
+    gamepadShootHeld = input.gamepadShootPressed;
+    if (gamepadShootHeld) {
+        if (!mouseShootPressed) startShooting();
+    } else if (!mouseShootPressed) {
+        stopShooting();
+    }
+}
+
+function updateGamepadConfirm() {
+    if (input.gamepadConfirmPressed && !gamepadConfirmHeld) {
+        handleGameReset();
+    }
+    gamepadConfirmHeld = input.gamepadConfirmPressed;
+}
+
+function updateGamepadMovementSkill() {
+    if (input.gamepadRightBumperPressed && !gamepadRightBumperHeld) {
+        triggerDash(1);
+    } else if (input.gamepadLeftBumperPressed && !gamepadLeftBumperHeld) {
+        triggerDash(-1);
+    }
+    gamepadLeftBumperHeld = input.gamepadLeftBumperPressed;
+    gamepadRightBumperHeld = input.gamepadRightBumperPressed;
+}
+
+function updateGamepadMenuNavigation() {
+    let selection = null;
+    if (state.gameState === 'options') {
+        selection = optionsScreen;
+    } else if (state.gameState === 'upgrade') {
+        selection = upgradeSelect;
+    } else if (state.gameState === 'playing') {
+        if (!state.mouthChosen) {
+            selection = mouthSelect;
+        } else if (!state.movementChosen) {
+            selection = moveSelect;
+        }
+    }
+    if (selection) {
+        if (input.gamepadDpadLeftPressed && !gamepadDpadLeftHeld) {
+            selection.navigate(-1);
+        } else if (input.gamepadDpadRightPressed && !gamepadDpadRightHeld) {
+            selection.navigate(1);
+        }
+    }
+    gamepadDpadLeftHeld = input.gamepadDpadLeftPressed;
+    gamepadDpadRightHeld = input.gamepadDpadRightPressed;
 }
 
 let bullets = [];
@@ -156,24 +337,31 @@ const bulletPresets = {
     normal: {damage: 1, moveSpeed: 4, image: 'assets/graphics/bubble.png'},
     puffer: {damage: 2, moveSpeed: 1.5, image: 'assets/graphics/needle.png'},
 }
+const enemySpawnFadeDuration = 450;
+const enemySpawnPauseDuration = 500;
 let enemies = [];
 let enemyBullets = [];
+let donPuffioso = null;
 
 class Bullet {
-    constructor() {
+    constructor(sideOffset = 0, angleOffset = 0) {
         this.type = 'bullet';
-        this.width = 20;
-        this.height = 20;
-        this.damage = bulletDamage;
-        this.x = player.centerX - this.width/2
-        this.y = player.centerY - this.height/2
+        this.width = waveUpgradeStats.bubbleRadius;
+        this.height = waveUpgradeStats.bubbleRadius;
+        this.damage = waveUpgradeStats.bubbleDamage;
+        this.isExplosive = waveUpgradeStats.explosiveBubble;
+        this.hasReachedTarget = false;
+        let sideX = Math.cos(player.angle) * sideOffset;
+        let sideY = Math.sin(player.angle) * sideOffset;
+        this.x = player.centerX - this.width/2 + sideX
+        this.y = player.centerY - this.height/2 + sideY
         this.moveSpeed = (3 * (state.currentLevel > 1 ? state.levelModifier : 1)) * bulletSpeed;
-        this.radius = bulletRadius;
+        this.radius = waveUpgradeStats.bubbleRadius;
         this.image = new Image()
         this.image.src = 'assets/graphics/bubble.png'
-        this.angle = player.angle;
-        this.moveX = player.moveX;
-        this.moveY = player.moveY;
+        this.angle = player.angle + angleOffset;
+        this.moveX = Math.sin(this.angle) * playerStats.moveSpeed;
+        this.moveY = -Math.cos(this.angle) * playerStats.moveSpeed;
         this.distance = bulletDistance;
         this.markedForDeletion = false;
         this.startX = player.centerX;
@@ -184,11 +372,21 @@ class Bullet {
         this.distanceY = Math.abs(this.y - this.startY);
     }
     update(){
-        this.x += this.moveX * bulletSpeed;
-        this.y += this.moveY * bulletSpeed;
-        this.centerX = (this.x + this.width/2);
-        this.centerY = (this.y + this.height/2);
-        if (this.distanceX >= this.distance || this.distanceY >= this.distance) this.markedForDeletion = true
+        if (!this.hasReachedTarget) {
+            this.x += this.moveX * bulletSpeed;
+            this.y += this.moveY * bulletSpeed;
+            this.centerX = (this.x + this.width/2);
+            this.centerY = (this.y + this.height/2);
+            if (this.distanceX >= this.distance || this.distanceY >= this.distance) {
+                if (this.isExplosive) {
+                    this.hasReachedTarget = true;
+                    this.moveX = 0;
+                    this.moveY = 0;
+                } else {
+                    this.markedForDeletion = true;
+                }
+            }
+        }
         if (this.x < 0 - this.width || this.x > canvas.width - this.width) this.markedForDeletion = true;
         if (this.y < 0 - this.height || this.y > canvas.height - this.height) this.markedForDeletion = true;
     }
@@ -200,16 +398,18 @@ class Bullet {
 }
 
 class Laser {
-    constructor() {
+    constructor(sideOffset = 0) {
         this.type = 'laser'
-        this.width = laserWidth;
-        this.height = laserWidth;
-        this.radius = laserWidth;
+        this.width = waveUpgradeStats.laserWidth;
+        this.height = waveUpgradeStats.laserWidth;
+        this.radius = waveUpgradeStats.laserWidth;
         this.length = 0;
-        this.damage = laserDamage;
+        this.damage = waveUpgradeStats.laserDamage;
         this.duration = laserDuration;
-        this.x = player.centerX - this.width/2
-        this.y = player.centerY - this.height/2
+        let sideX = Math.cos(player.angle) * sideOffset;
+        let sideY = Math.sin(player.angle) * sideOffset;
+        this.x = player.centerX - this.width/2 + sideX
+        this.y = player.centerY - this.height/2 + sideY
         this.moveSpeed = player.moveSpeed * laserSpeed;
         this.image = new Image()
         this.image.src = 'assets/graphics/beam.png'
@@ -218,14 +418,14 @@ class Laser {
         this.moveY = player.moveY;
         this.distance = laserDistance;
         this.markedForDeletion = false;
-        this.startX = player.centerX;
-        this.startY = player.centerY;
+        this.startX = player.centerX + sideX;
+        this.startY = player.centerY + sideY;
         this.centerX = (this.x + this.width/2);
         this.centerY = (this.y + this.height/2);
         this.distanceX = Math.abs(this.x - this.startX);
         this.distanceY = Math.abs(this.y - this.startY);
-        this.dx = player.centerX - this.centerX;
-        this.dy = player.centerY - this.centerY;
+        this.dx = this.startX - this.centerX;
+        this.dy = this.startY - this.centerY;
         this.currentDistance = Math.floor(Math.sqrt(this.dx * this.dx + this.dy * this.dy))
     }
     update(){
@@ -233,8 +433,8 @@ class Laser {
         this.y += this.moveY * laserSpeed;
         this.centerX = (this.x + this.width/2);
         this.centerY = (this.y + this.height/2);
-        this.dx = player.centerX - this.centerX;
-        this.dy = player.centerY - this.centerY;
+        this.dx = this.startX - this.centerX;
+        this.dy = this.startY - this.centerY;
         console.log(this.dx, this.dy)
         this.currentDistance = Math.floor(Math.sqrt(this.dx * this.dx + this.dy * this.dy));
         console.log(this.currentDistance)
@@ -253,9 +453,9 @@ class Laser {
     }
     draw(ctx){
         ctx.save();
-        ctx.moveTo(player.centerX, player.centerY);
+        ctx.moveTo(this.startX, this.startY);
         ctx.lineTo(this.centerX, this.centerY);
-        ctx.lineWidth = (laserWidth / 2) - 4;
+        ctx.lineWidth = (waveUpgradeStats.laserWidth / 2) - 4;
         ctx.strokeStyle = '#85F0EB'
         ctx.stroke();
         ctx.translate(this.centerX, this.centerY);
@@ -276,17 +476,17 @@ class Bite {
         this.type = 'bite';
         this.width = 20;
         this.height = 20;
-        this.damage = biteDamage;
+        this.damage = waveUpgradeStats.biteDamage;
         this.x = player.centerX - this.width/2
         this.y = player.centerY - this.height/2
         this.moveSpeed = (3 * (state.currentLevel > 1 ? state.levelModifier : 1)) * biteSpeed;
-        this.radius = biteRadius;
+        this.radius = waveUpgradeStats.biteRadius;
         this.image = new Image()
         this.image.src = 'assets/graphics/bite.png'
         this.angle = player.angle;
         this.moveX = player.moveX;
         this.moveY = player.moveY;
-        this.distance = biteDistance;
+        this.distance = waveUpgradeStats.biteDistance;
         this.markedForDeletion = false;
         this.startX = player.centerX;
         this.startY = player.centerY;
@@ -330,7 +530,7 @@ class EnemyBullet {
         this.y = y
         this.damage = Math.floor(preset.damage * (state.currentLevel > 1 ? state.levelModifier : 1));
         this.moveSpeed = preset.moveSpeed * (state.currentLevel > 1 ? state.levelModifier : 1);
-        this.radius = bulletRadius;
+        this.radius = 20;
         this.image = new Image()
         this.image.src = preset.image;
         this.angle = angle;
@@ -421,6 +621,8 @@ class Enemy {
         this.isShooting = false;
         this.isPatrolling = false;
         this.isDamaged = false;
+        this.isSpawning = true;
+        this.spawnStartTime = performance.now();
     }
     update(){
         // this.dx = this.targetX - this.centerX;
@@ -430,6 +632,13 @@ class Enemy {
         if (this.health <= 0) {
             state.enemiesDefeated += 1;
             this.isAlive = false;
+        }
+
+        if (this.isSpawning) {
+            if (performance.now() - this.spawnStartTime < enemySpawnFadeDuration + enemySpawnPauseDuration) {
+                return;
+            }
+            this.isSpawning = false;
         }
 
         this.updateRangeChecks();
@@ -449,7 +658,12 @@ class Enemy {
 
     }
     draw(ctx){
+        let spawnOpacity = 1;
+        if (this.isSpawning) {
+            spawnOpacity = Math.min((performance.now() - this.spawnStartTime) / enemySpawnFadeDuration, 1);
+        }
         ctx.save();
+        ctx.globalAlpha = spawnOpacity;
         ctx.translate(this.centerX, this.centerY);
         ctx.rotate(this.angle);
         ctx.translate(-this.centerX, -this.centerY);
@@ -481,7 +695,7 @@ class Enemy {
                 this.inRange = false;
             } else if ((this.distance >= 100 && this.type === 'normal') || (this.distance >= 10 && this.type === 'barracuda')) {
                 if (this.type === 'barracuda') {
-                    let bulletSFX = new Audio('assets/sfx/barracuda.wav')
+                    let bulletSFX = createSfx('assets/sfx/barracuda.wav')
                     bulletSFX.play();
                 }
                 this.x += this.towardX * this.moveSpeed;
@@ -506,10 +720,10 @@ class Enemy {
         this.turnTowardPlayer()
         if (this.wavesFired === 0) {
             if (this.type === 'normal') {
-                let bulletSFX = new Audio('assets/sfx/normal.wav')
+                let bulletSFX = createSfx('assets/sfx/normal.wav')
                 bulletSFX.play();
             } else if (this.type === 'puffer') {
-                let bulletSFX = new Audio('assets/sfx/puffer.wav')
+                let bulletSFX = createSfx('assets/sfx/puffer.wav')
                 bulletSFX.play();
             }
         }
@@ -606,9 +820,12 @@ class Enemy {
     }
     takeDamage(x, y, damage, type){
         if (this.isDamaged === true && proboscusMouth) return;
-        this.health -= Math.ceil(damage);
+        let wasAlive = this.health > 0;
+        this.health -= damage;
         hitSFX.play();
-        if (type === 'bite' && this.health <= 0) playerStats.currentHealth = Math.min(playerStats.currentHealth + 1, Math.floor(10 * (state.currentLevel > 1 ? playerStats.healthModifier : 1)))
+        if (type === 'bite' && wasAlive && this.health <= 0) {
+            playerStats.currentHealth = Math.min(playerStats.currentHealth + waveUpgradeStats.biteHealing, playerStats.maxHealth);
+        }
         this.hitTimer = this.flashDuration;
         let dx = x - this.centerX;
         let dy = y - this.centerY;
@@ -631,63 +848,77 @@ class Enemy {
     }
 }
 
+function spawnBubbleVolley(bubbleSFX) {
+    for (let i = 0; i < waveUpgradeStats.bubbleCount; i++) {
+        let sideOffset = 0;
+        let angleOffset = 0;
+        if (waveUpgradeStats.bubbleCount === 2) {
+            sideOffset = (i - 0.5) * waveUpgradeStats.bubbleRadius;
+        } else if (waveUpgradeStats.bubbleCount === 3) {
+            angleOffset = (i - 1) * (17.5 * Math.PI / 180);
+        }
+        let bullet = new Bullet(sideOffset, angleOffset);
+        bullets.push(bullet);
+        bullet.draw(ctx);
+    }
+    bubbleSFX.play();
+}
+
 function acidBubbles() {
     if (performance.now() >= nextShootTime) {
-        let bubbleSFX = new Audio('assets/sfx/bubble.wav')
-        bubbleSFX.play();
-        let bullet = new Bullet;
-        bullets.push(bullet)
-        bullet.draw(ctx);
-        nextShootTime = performance.now() + bulletCooldown;
+        let bubbleSFX = createSfx('assets/sfx/bubble.wav')
+        spawnBubbleVolley(bubbleSFX);
+        nextShootTime = performance.now() + waveUpgradeStats.bubbleCooldown;
         bulletSpawnTimer = setInterval(function () {
-            let bullet = new Bullet;
-            bullets.push(bullet)
-            bullet.draw(ctx);
-            bubbleSFX.play();
-            nextShootTime = performance.now() + bulletCooldown;
-        }, bulletCooldown)
+            spawnBubbleVolley(bubbleSFX);
+            nextShootTime = performance.now() + waveUpgradeStats.bubbleCooldown;
+        }, waveUpgradeStats.bubbleCooldown)
     }
 }
 
 function pressureStream() {
     if (performance.now() >= nextShootTime) {
         playerStats.laserShot = true;
-        let laserSFX = new Audio('assets/sfx/laser.wav')
+        let laserSFX = createSfx('assets/sfx/laser.wav')
         laserSFX.play();
         let lastAngle = player.angle
         let laserStopTime = 0;
         if (playerStats.laserShot && laserStopTime <= laserDuration) {
-            let bullet = new Laser;
-            bullet.angle = lastAngle
-            bullets.push(bullet)
-            bullet.draw(ctx);
+            for (let i = 0; i < waveUpgradeStats.laserCount; i++) {
+                let sideOffset = (i - (waveUpgradeStats.laserCount - 1) / 2) * waveUpgradeStats.laserWidth;
+                let bullet = new Laser(sideOffset);
+                bullet.angle = lastAngle;
+                bullets.push(bullet);
+                bullet.draw(ctx);
+            }
         }
         laserStopTime = performance.now() + nextLaserTime;
-        nextShootTime = performance.now() + laserCooldown;
+        nextShootTime = performance.now() + waveUpgradeStats.laserCooldown;
         for (let enemy of enemies) {
             enemy.isDamaged = false;
         }
+        if (donPuffioso) donPuffioso.resetLaserDamage();
         
     }
 }
 
 function biteAttack() {
     if (performance.now() >= nextBiteTime) {
-        let pathX = Math.sin(player.angle) * biteDistance - 10;
-        let pathY = -Math.cos(player.angle) * biteDistance - 10;
+        let pathX = Math.sin(player.angle) * waveUpgradeStats.biteDistance - 10;
+        let pathY = -Math.cos(player.angle) * waveUpgradeStats.biteDistance - 10;
         if ((player.x + pathX) > 0 
         && (player.x + pathX) < canvas.width - player.width 
         && (player.y + pathY) > 0 
         && (player.y + pathY) < canvas.height - player.height) {
-            let biteSFX = new Audio('assets/sfx/bite.wav')
+            let biteSFX = createSfx('assets/sfx/bite.wav')
             biteSFX.play();
             let bullet = new Bite;
                 bullets.push(bullet)
                 bullet.draw(ctx);
-                nextBiteTime = performance.now() + biteCooldown;
+                nextBiteTime = performance.now() + waveUpgradeStats.biteCooldown;
             playerStats.isInvuln = true
-            player.moveX = Math.sin(player.angle) * biteDistance - 10;
-            player.moveY = -Math.cos(player.angle) * biteDistance - 10;
+            player.moveX = Math.sin(player.angle) * waveUpgradeStats.biteDistance - 10;
+            player.moveY = -Math.cos(player.angle) * waveUpgradeStats.biteDistance - 10;
             player.y += player.moveY;
             player.x += player.moveX;
             player.centerX += player.moveX;
@@ -704,34 +935,24 @@ function mouseAuxHandler(event) {
 }
 
 function mouseClickHandler(event) {
-    if (event.button === 0 && mouthSelect.hoveredOption === 0) {
-        selectSFX.play()
-        filterMouth = true;
-        state.mouthChosen = true;
-    } else if (event.button === 0 && mouthSelect.hoveredOption === 1) {
-        selectSFX.play()
-        proboscusMouth = true;
-        state.mouthChosen = true;
-    } else if (event.button === 0 && mouthSelect.hoveredOption === 2) {
-        selectSFX.play()
-        mandibleMouth = true;
-        state.mouthChosen = true;
-    } 
-    if (event.button === 0 && moveSelect.hoveredOption === 0) {
-        selectSFX.play()
-        flipTurn.chosen = true;
-        state.movementChosen = true;
-        state.initializeGame = true;
-    } else if (event.button === 0 && moveSelect.hoveredOption === 1) {
-        selectSFX.play()
-        dash.chosen = true;
-        state.movementChosen = true;
-        state.initializeGame = true;
-    } else if (event.button === 0 && moveSelect.hoveredOption === 2) {
-        selectSFX.play()
-        fins.chosen = true;
-        state.movementChosen = true;
-        state.initializeGame = true;
+    if (event.button !== 0) return;
+    if (ignoreNextMouseClick) {
+        ignoreNextMouseClick = false;
+        return;
+    }
+    if (state.gameState === 'options') {
+        optionsScreen.activateAt(input.mouseX, input.mouseY);
+        return;
+    }
+    if (state.gameState === 'upgrade') {
+        selectUpgradeOption(upgradeSelect.hoveredOption);
+        return;
+    }
+    if (state.gameState !== 'playing') return;
+    if (!state.mouthChosen) {
+        selectAttackOption(mouthSelect.hoveredOption);
+    } else if (!state.movementChosen) {
+        selectMovementOption(moveSelect.hoveredOption);
     }
 }
 
@@ -764,6 +985,28 @@ function enemySpawner(){
     }
 }
 
+function explodeBubble(bubble) {
+    for (let enemy of enemies) {
+        let dx = bubble.centerX - enemy.centerX;
+        let dy = bubble.centerY - enemy.centerY;
+        let distance = Math.sqrt(dx * dx + dy * dy);
+        if (distance <= 50) {
+            enemy.takeDamage(bubble.centerX, bubble.centerY, waveUpgradeStats.bubbleDamage, bubble.type);
+        }
+    }
+    if (donPuffioso && donPuffioso.health > 0 && state.gameState === 'bossFight') {
+        for (let target of donPuffioso.getDamageTargets()) {
+            let dx = bubble.centerX - target.centerX;
+            let dy = bubble.centerY - target.centerY;
+            let distance = Math.sqrt(dx * dx + dy * dy);
+            if (distance <= 50) {
+                target.takeDamage(bubble.centerX, bubble.centerY, waveUpgradeStats.bubbleDamage, bubble.type);
+            }
+        }
+    }
+    bubble.markedForDeletion = true;
+}
+
 function checkPlayerBullets(){
     //check if player's bullets hit an enemy and subtract damage from health
     for (let bullet of bullets) {
@@ -772,14 +1015,55 @@ function checkPlayerBullets(){
             let dy = bullet.centerY - enemy.centerY;
             let distance = Math.floor(Math.sqrt(dx * dx + dy * dy));
             if (bullet.type === 'bullet' && distance < bullet.radius + bulletForgiveness) {
+                if (bullet.isExplosive) {
+                    explodeBubble(bullet);
+                    break;
+                }
                 bullet.markedForDeletion = true;
-                enemy.takeDamage(bullet.centerX, bullet.centerY, bulletDamage, bullet.type);
+                enemy.takeDamage(bullet.centerX, bullet.centerY, waveUpgradeStats.bubbleDamage, bullet.type);
             }
             if (bullet.type === 'laser' && distance < bullet.radius + bulletForgiveness) {
-                enemy.takeDamage(bullet.centerX, bullet.centerY, laserDamage, bullet.type);
+                enemy.takeDamage(bullet.centerX, bullet.centerY, waveUpgradeStats.laserDamage, bullet.type);
+                if (waveUpgradeStats.laserStopsOnHit) {
+                    bullet.markedForDeletion = true;
+                    playerStats.laserShot = false;
+                    break;
+                }
             }
             if (bullet.type === 'bite' && distance < bullet.radius + bulletForgiveness) {
-                enemy.takeDamage(bullet.centerX, bullet.centerY, biteDamage, bullet.type);
+                enemy.takeDamage(bullet.centerX, bullet.centerY, waveUpgradeStats.biteDamage, bullet.type);
+            }
+        }
+
+        if (!donPuffioso || state.gameState !== 'bossFight' || bullet.markedForDeletion) continue;
+        for (let target of donPuffioso.getDamageTargets()) {
+            if (target.health <= 0 || target.isAlive === false) continue;
+            if (!target.containsPoint(bullet.centerX, bullet.centerY, bullet.radius + bulletForgiveness)) continue;
+            if (bullet.type === 'bullet') {
+                if (bullet.isExplosive) {
+                    explodeBubble(bullet);
+                    break;
+                }
+                bullet.markedForDeletion = true;
+                target.takeDamage(bullet.centerX, bullet.centerY, waveUpgradeStats.bubbleDamage, bullet.type);
+            }
+            if (bullet.type === 'laser') {
+                target.takeDamage(bullet.centerX, bullet.centerY, waveUpgradeStats.laserDamage, bullet.type);
+                if (waveUpgradeStats.laserStopsOnHit) {
+                    bullet.markedForDeletion = true;
+                    playerStats.laserShot = false;
+                    break;
+                }
+            }
+            if (bullet.type === 'bite') {
+                let targetWasAlive = target.health > 0;
+                target.takeDamage(bullet.centerX, bullet.centerY, waveUpgradeStats.biteDamage, bullet.type);
+                if (targetWasAlive && target.health <= 0) {
+                    playerStats.currentHealth = Math.min(
+                        playerStats.currentHealth + waveUpgradeStats.biteHealing,
+                        playerStats.maxHealth
+                    );
+                }
             }
         }
     }
@@ -808,11 +1092,23 @@ function checkCollision(){
             player.takeDamage(enemy.centerX, enemy.centerY, enemy.damage);
         }
     }
+    if (donPuffioso && donPuffioso.health > 0 && state.gameState === 'bossFight') {
+        let touchingBoss = donPuffioso.isPlayerTouching(player);
+        let touchingPuffer = donPuffioso.summons.find(summon =>
+            summon.isAlive && summon.containsPoint(player.centerX, player.centerY, player.width / 2)
+        );
+        if (touchingBoss || touchingPuffer) {
+            if (playerStats.isInvuln) return;
+            let source = touchingBoss ? donPuffioso : touchingPuffer;
+            player.takeDamage(source.centerX, source.centerY, source.contactDamage);
+        }
+    }
 }
 
 function resetGame(){
     gameoverBGM.pause();
     gameoverBGM.currentTime = 0;
+    donPuffioso = null;
     state.mouthChosen = false;
     state.movementChosen = false;
     state.initializeGame = false;
@@ -824,17 +1120,16 @@ function resetGame(){
     playerStats.laserShot = false;
     state.levelComplete = false;
     mandibleMouth = false;
-    mouthSelect.hoveredOption = null;
-    mouthSelect.selectedOption = null;
-    moveSelect.hoveredOption = null;
-    moveSelect.selectedOption = null;
+    mouthSelect.resetSelection();
+    moveSelect.resetSelection();
     state.currentLevel = 1
     state.currentWave = 1;
     state.wavesThisLevel = 3;
     state.enemiesDefeated = 0;
     state.enemiesThisWave = 5;
     state.enemiesNextWave = Math.floor(state.enemiesThisWave * 1.2)
-    playerStats.currentHealth = 10 * (state.currentLevel > 1 ? playerStats.healthModifier : 1);
+    playerStats.healthUpgradeBonus = 0;
+    playerStats.currentHealth = playerStats.maxHealth;
     spawningState.spawnStarted = false;
     timeToNextFrame = 0;
     lastTime = 0;
@@ -857,17 +1152,18 @@ function resetGame(){
     flipTurn.cooldown = 3000;
     flipTurn.modifier = 1.5;
     flipTurn.distance = 10;
+    fins.angle = 50;
     fins.degree = 0.1;
     fins.turnSpeed = 0.1;
     fins.moveSpeed = 2;
     fins.canRoll = false;
     fins.cooldown = 3000;
     bulletSpeed = 1.75;
-    bulletRadius = 20;
     bulletDistance = 200;
-    bulletDamage = 1;
+    resetWaveUpgrades();
     nextShootTime = 0;
-    bulletCooldown = 400;
+    nextLaserTime = 0;
+    nextBiteTime = 0;
     isShooting = false;
     spawningState.spawnTimer = 3000;
     spawningState.enemyMax = 3;
@@ -878,26 +1174,53 @@ function resetGame(){
 }
 
 function waveCompleteTransition(){
+    let isLevelComplete = state.currentWave === state.wavesThisLevel;
     playerStats.laserShot = false;
     state.enemiesDefeated = 0;
     enemyBullets = [];
-    state.currentWave += 1;
-    state.enemiesThisWave = state.enemiesNextWave;
+    stopShooting();
+    if (isLevelComplete) {
+        state.levelComplete = true;
+    } else {
+        state.currentWave += 1;
+        state.enemiesThisWave = state.enemiesNextWave;
+    }
     player = new Player()
     setPlayer(player)
+    levelBGM.pause();
+    levelBGM.currentTime = 0;
+    upgradeSelect.title = isLevelComplete
+        ? 'Upgrade Before Next Level'
+        : `Upgrade Before Wave ${state.currentWave}`;
+    let attackType = filterMouth ? 'acid' : proboscusMouth ? 'laser' : 'bite';
+    let movementType = dash.chosen ? 'dash' : flipTurn.chosen ? 'flip' : 'roll';
+    let optionPositions = [25, 290, 555];
+    upgradeSelect.options = createWaveUpgradeOptions(attackType, movementType).map((option, index) => ({
+        ...option,
+        x: optionPositions[index],
+    }));
+    upgradeSelect.resetSelection();
+    state.gameState = 'upgrade';
+}
+
+function beginWaveCountdown(){
+    setCountdown(3);
+    previousNumber = 0;
     waveCompleteEndTime = performance.now() + waveOverlayTimer;
     waveOverlayStart = performance.now();
     state.gameState = 'waveComplete';
 }
 
 function goToNextLevel(){
+    stopShooting();
+    playerStats.laserShot = false;
     state.currentLevel += 1;
     setLevelBGM(currentLevelBGM);
     state.currentWave = 1;
     state.enemiesDefeated = 0;
     state.levelModifier = 1 + ((state.currentLevel - 1) * 0.25);
     state.wavesThisLevel = Math.floor(3 + (state.currentLevel > 1 ? state.waveModifier : 0))
-    playerStats.currentHealth = Math.floor(10 * (state.currentLevel > 1 ? playerStats.healthModifier : 1));
+    playerStats.currentHealth = playerStats.maxHealth;
     state.enemiesNextWave = Math.floor(state.enemiesThisWave * 1.2)
     state.levelComplete = false;
     spawningState.spawnStarted = false;
@@ -926,10 +1249,15 @@ let previousNumber = 0;
 
 
 function updateAndDraw(){
-    if (state.gameState === 'playing') {
-        if (levelBGM.paused && !input.isPaused) levelBGM.play();
+    let bossFight = state.gameState === 'bossFight';
+    if (state.gameState === 'playing' || bossFight) {
+        if (state.gameState === 'playing' && levelBGM.paused && !input.isPaused) levelBGM.play();
+        if (bossFight && donPuffioso) {
+            donPuffioso.update(player, enemyBullets);
+        }
         [...bullets, ...enemyBullets, ...enemies].forEach(object => object.update());
         [...bullets, ...enemyBullets, ...enemies].forEach(object => object.draw(ctx));
+        if (bossFight && donPuffioso) donPuffioso.draw(ctx);
         checkPlayerBullets();
         checkEnemyBullets();
         checkCollision();
@@ -945,7 +1273,7 @@ function updateAndDraw(){
         } else if (proboscusMouth) {
             distance = laserDistance / 2;
         } else if (mandibleMouth) {
-            distance = biteDistance;
+            distance = waveUpgradeStats.biteDistance;
         }
         let target = new targetReticle(distance);
         target.update();
@@ -953,13 +1281,10 @@ function updateAndDraw(){
         bullets = bullets.filter(object => !object.markedForDeletion);
         enemyBullets = enemyBullets.filter(object => !object.markedForDeletion);
         enemies = enemies.filter(object => object.isAlive);
-        if (enemies.length === 0 && spawningState.spawnStarted && spawningState.enemiesSpawned === state.enemiesThisWave) {
-            if (state.currentWave === state.wavesThisLevel) {
-                state.levelComplete = true;
-                state.gameState = 'levelComplete'
-            } else {
-                waveCompleteTransition();
-            }
+        if (bossFight && donPuffioso && donPuffioso.health <= 0 && state.gameState === 'bossFight') {
+            finishBossFight();
+        } else if (state.gameState === 'playing' && enemies.length === 0 && spawningState.spawnStarted && spawningState.enemiesSpawned === state.enemiesThisWave) {
+            waveCompleteTransition();
         }
     }
     if (state.gameState === 'waveComplete') {
@@ -967,7 +1292,7 @@ function updateAndDraw(){
         levelBGM.currentTime = 0;
         setCountdown(Math.ceil((waveCompleteEndTime - performance.now()) / 1000))
         if (previousNumber !== countdownNumber) {
-            let countSFX = new Audio('assets/sfx/countdown.wav')
+            let countSFX = createSfx('assets/sfx/countdown.wav')
             countSFX.play();
             previousNumber = countdownNumber;
         }
@@ -997,10 +1322,23 @@ function updateAndDraw(){
 }
 
 function animate(timestamp){
+    updateGamepad();
+    updateGamepadMenuNavigation();
+    updateGamepadConfirm();
+    updateGamepadShooting();
+    updateGamepadMovementSkill();
     if (state.gameState === 'starting') {
         startBGM.play();
-        drawStartScreen(player, bullets);
+        let selection = drawTitleScreen(canvas, ctx, player, bullets);
+        if (selection) handleTitleSelection(selection);
     } else {
+        if (state.gameState === 'options') {
+            startBGM.play();
+            optionsScreen.update();
+            optionsScreen.draw();
+            requestAnimationFrame(animate);
+            return;
+        }
         if (!state.mouthChosen) {
             mouthSelect.draw();
             mouthSelect.update();
@@ -1023,6 +1361,18 @@ function animate(timestamp){
             state.gameState = 'playing';
             state.initializeGame = false;
         }
+        if (state.gameState === 'upgrade') {
+            upgradeSelect.draw();
+            upgradeSelect.update();
+            requestAnimationFrame(animate);
+            return;
+        }
+        if (state.gameState === 'bossIntro' && donPuffioso) {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            if (donPuffioso.drawIntro(ctx)) startBossFight();
+            requestAnimationFrame(animate);
+            return;
+        }
         if (input.isPaused) {
             drawUI(playerStats.currentHealth);
             requestAnimationFrame(animate);
@@ -1040,6 +1390,7 @@ function animate(timestamp){
         }
         updateAndDraw();
         drawUI(playerStats.currentHealth);
+        if (state.gameState === 'bossFight' && donPuffioso) donPuffioso.drawHealthBar(ctx);
     }
     
     requestAnimationFrame(animate);
@@ -1066,15 +1417,15 @@ function initialize(){
     }
     if (filterMouth){
         setShootIcon(new AbilityIcon(shootAbilityX, shootAbilityY, bulletImage, () => {
-            return (nextShootTime - performance.now()) / bulletCooldown;
+            return (nextShootTime - performance.now()) / waveUpgradeStats.bubbleCooldown;
         }));
     } else if (proboscusMouth){
         setShootIcon(new AbilityIcon(shootAbilityX, shootAbilityY, laserImage, () => {
-            return (nextShootTime - performance.now()) / laserCooldown;
+            return (nextShootTime - performance.now()) / waveUpgradeStats.laserCooldown;
         }));
     } else if (mandibleMouth){
         setShootIcon(new AbilityIcon(shootAbilityX, shootAbilityY, biteImage, () => {
-            return (nextBiteTime - performance.now()) / biteCooldown;
+            return (nextBiteTime - performance.now()) / waveUpgradeStats.biteCooldown;
         }));
     }
     player.x = canvas.width / 2;

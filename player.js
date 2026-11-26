@@ -7,9 +7,10 @@ export let playerStats = {
     moveSpeed: 3 * (state.currentLevel > 1 ? state.levelModifier : 1),
     killCount: 0,
     currentHealth: 10,
+    healthUpgradeBonus: 0,
     healthModifier: 1.25,
     get maxHealth() {
-        return Math.floor(10 * (state.currentLevel > 1 ? this.healthModifier : 1))
+        return Math.floor(10 * (state.currentLevel > 1 ? this.healthModifier : 1)) + this.healthUpgradeBonus;
     },
     knockbackForce: 25,
     invulnTimer: 1500,
@@ -62,6 +63,40 @@ let _ctx;
 let _startingX;
 let _startingY;
 let _player;
+let movementSkillParticles = [];
+const movementEffectDuration = 220;
+const skillParticleDuration = 320;
+
+function addMovementSkillTrail(points, color) {
+    for (let i = 1; i < points.length; i++) {
+        let start = points[i - 1];
+        let end = points[i];
+        let dx = end.x - start.x;
+        let dy = end.y - start.y;
+        let distance = Math.sqrt(dx * dx + dy * dy);
+        let steps = Math.max(1, Math.ceil(distance / 12));
+        for (let step = i === 1 ? 0 : 1; step <= steps; step++) {
+            let progress = step / steps;
+            movementSkillParticles.push({
+                x: start.x + (dx * progress),
+                y: start.y + (dy * progress),
+                radius: 2 + (Math.random() * 2),
+                velocityX: (Math.random() - 0.5) * 0.035,
+                velocityY: (Math.random() - 0.5) * 0.035,
+                startTime: performance.now(),
+                color,
+            });
+        }
+    }
+}
+
+function startMovementSkillEffect(player, type, points, color) {
+    player.movementEffect = {
+        type,
+        startTime: performance.now(),
+    };
+    addMovementSkillTrail(points, color);
+}
 
 export class targetReticle{
     constructor(distance){
@@ -100,25 +135,47 @@ export class Player {
         this.moveX = Math.cos(this.angle) * playerStats.moveSpeed;
         this.moveY = Math.sin(this.angle) * playerStats.moveSpeed;
         this.nextMoveTime = 0;
+        this.movementEffect = null;
     }
     update(){
+        let now = performance.now();
+        movementSkillParticles = movementSkillParticles.filter(particle =>
+            now - particle.startTime < skillParticleDuration
+        );
+        if (this.movementEffect && now - this.movementEffect.startTime >= movementEffectDuration) {
+            this.movementEffect = null;
+        }
+
         if (performance.now() >= playerStats.nextInvuln) playerStats.isInvuln = false;
 
         if (playerStats.currentHealth <= 0) {
             state.gameState = 'gameOver';
         }
         //movement logic
-        if (input.rightPressed && !input.leftPressed && !playerStats.laserShot) {
-            if (!fins.chosen){
-                this.angle += playerStats.turnSpeed;
-            } else if (fins.chosen){
-                this.angle += fins.turnSpeed;
-            }
-        } else if (input.leftPressed && !input.rightPressed && !playerStats.laserShot) {
-            if (!fins.chosen){
-                this.angle -= playerStats.turnSpeed;
-            } else if (fins.chosen){
-                this.angle -= fins.turnSpeed;
+        if (!playerStats.laserShot) {
+            if (state.controlScheme === 'tank') {
+                let turnStickInput = 0;
+                let turnStickMagnitude = Math.abs(input.leftStickX);
+                let turnDeadzone = 0.35;
+                if (turnStickMagnitude > turnDeadzone) {
+                    turnStickInput = Math.sign(input.leftStickX)
+                        * (turnStickMagnitude - turnDeadzone) / (1 - turnDeadzone);
+                }
+                let turnInput = (input.tankTurnRightPressed ? 1 : 0)
+                    - (input.tankTurnLeftPressed ? 1 : 0)
+                    + turnStickInput;
+                turnInput = Math.max(-1, Math.min(1, turnInput));
+                this.angle += turnInput * playerStats.turnSpeed;
+            } else if (input.gamepadConnected) {
+                if (input.rightStickX !== 0 || input.rightStickY !== 0) {
+                    this.angle = Math.atan2(input.rightStickX, -input.rightStickY);
+                }
+            } else {
+                let dx = input.mouseX - this.centerX;
+                let dy = input.mouseY - this.centerY;
+                if (dx !== 0 || dy !== 0) {
+                    this.angle = Math.atan2(dx, -dy);
+                }
             }
         }
 
@@ -128,38 +185,36 @@ export class Player {
         this.directionX = Math.cos(this.angle);
         this.directionY = Math.sin(this.angle);
 
-        
-        if (input.downPressed && dash.chosen && !playerStats.laserShot) {
-            if ((this.x - this.moveX) > 0 
-            && (this.x - this.moveX) < _canvas.width - this.width 
-            && (this.y - this.moveY) > 0 
-            && (this.y - this.moveY) < _canvas.height - this.height) {
-                this.y -= this.moveY / dash.modifier;
-                this.x -= this.moveX / dash.modifier;
-                this.centerX -= this.moveX / dash.modifier;
-                this.centerY -= this.moveY / dash.modifier;
+        let moveX;
+        let moveY;
+        let moveDistance;
+        if (state.controlScheme === 'tank') {
+            let forwardInput = (input.tankForwardPressed ? 1 : 0)
+                - (input.tankBackwardPressed ? 1 : 0)
+                - input.leftStickY;
+            forwardInput = Math.max(-1, Math.min(1, forwardInput));
+            moveX = Math.sin(this.angle) * forwardInput;
+            moveY = -Math.cos(this.angle) * forwardInput;
+            moveDistance = Math.abs(forwardInput);
+        } else {
+            moveX = (input.rightPressed ? 1 : 0) - (input.leftPressed ? 1 : 0)
+                + input.leftStickX;
+            moveY = (input.downPressed ? 1 : 0) - (input.upPressed ? 1 : 0)
+                + input.leftStickY;
+            moveDistance = Math.sqrt(moveX * moveX + moveY * moveY);
+        }
+        if (moveDistance > 0 && !playerStats.laserShot) {
+            if (moveDistance > 1) {
+                moveX /= moveDistance;
+                moveY /= moveDistance;
             }
-        } 
-        
-        if (input.downPressed && !playerStats.laserShot) {
-            if ((this.x - this.moveX) > 0 
-            && (this.x - this.moveX) < _canvas.width - this.width 
-            && (this.y - this.moveY) > 0 
-            && (this.y - this.moveY) < _canvas.height - this.height) {  
-                this.y -= this.moveY;
-                this.x -= this.moveX;
-                this.centerX -= this.moveX;
-                this.centerY -= this.moveY;
-        }} else if (input.upPressed && !playerStats.laserShot) {
-            if ((this.x + this.moveX) > 0 
-            && (this.x + this.moveX) < _canvas.width - this.width 
-            && (this.y + this.moveY) > 0 
-            && (this.y + this.moveY) < _canvas.height - this.height) {
-                this.y += this.moveY;
-                this.x += this.moveX;
-                this.centerX += this.moveX;
-                this.centerY += this.moveY;
-        }}
+            moveX *= playerStats.moveSpeed;
+            moveY *= playerStats.moveSpeed;
+            this.x = Math.max(0, Math.min(_canvas.width - this.width, this.x + moveX));
+            this.y = Math.max(0, Math.min(_canvas.height - this.height, this.y + moveY));
+            this.centerX = this.x + this.width / 2;
+            this.centerY = this.y + this.height / 2;
+        }
 
         //movement skill timing logic
         if (dash.chosen && !playerStats.laserShot) {
@@ -192,11 +247,46 @@ export class Player {
 
     }
     draw(){
+        let now = performance.now();
+        movementSkillParticles.forEach(particle => {
+            let elapsed = now - particle.startTime;
+            let progress = elapsed / skillParticleDuration;
+            if (progress >= 1) return;
+            let radius = particle.radius * (1 - progress);
+            _ctx.save();
+            _ctx.globalAlpha = 1 - progress;
+            _ctx.fillStyle = particle.color;
+            _ctx.beginPath();
+            _ctx.arc(
+                particle.x + (particle.velocityX * elapsed),
+                particle.y + (particle.velocityY * elapsed),
+                radius,
+                0,
+                Math.PI * 2
+            );
+            _ctx.fill();
+            _ctx.restore();
+        });
+
+        let scaleX = 1;
+        let scaleY = 1;
+        if (this.movementEffect) {
+            let progress = Math.min((now - this.movementEffect.startTime) / movementEffectDuration, 1);
+            let squash = Math.sin(progress * Math.PI);
+            if (this.movementEffect.type === 'roll') {
+                scaleX += 0.2 * squash;
+                scaleY -= 0.15 * squash;
+            } else {
+                scaleX -= 0.15 * squash;
+                scaleY += 0.25 * squash;
+            }
+        }
+
         _ctx.save();
         _ctx.translate(this.centerX, this.centerY);
         _ctx.rotate(this.angle);
-        _ctx.translate(-this.centerX, -this.centerY);
-        _ctx.drawImage(this.image, this.x, this.y, this.width, this.height);
+        _ctx.scale(scaleX, scaleY);
+        _ctx.drawImage(this.image, -this.width / 2, -this.height / 2, this.width, this.height);
         _ctx.restore();
     }
     takeDamage(x, y, damage) {
@@ -227,6 +317,7 @@ export class Player {
 
 export function setPlayer(player) {
     _player = player;
+    movementSkillParticles = [];
 }
 
 export function initPlayer(canvas, ctx) {
@@ -236,154 +327,108 @@ export function initPlayer(canvas, ctx) {
     _startingY = canvas.height / 2;
 }
 
-export function triggerDash() {
+export function triggerDash(direction) {
         if (playerStats.laserShot) return
+        let facingX = Math.sin(_player.angle) * playerStats.moveSpeed;
+        let facingY = -Math.cos(_player.angle) * playerStats.moveSpeed;
         if (dash.canDash && dash.chosen) {
-            if (input.upPressed) {
-                if ((_player.x + _player.moveX * dash.distance) > 0 
-                    && (_player.x + _player.moveX * dash.distance) < _canvas.width - _player.width 
-                    && (_player.y + _player.moveY * dash.distance) > 0 
-                    && (_player.y + _player.moveY * dash.distance) < _canvas.height - _player.height) {
-                    dashSFX.play();
-                    _player.y += (_player.moveY * dash.modifier) * dash.distance;
-                    _player.x += (_player.moveX * dash.modifier) * dash.distance;
-                    _player.centerX += (_player.moveX * dash.modifier) * dash.distance;
-                    _player.centerY += (_player.moveY * dash.modifier) * dash.distance;
-                }
-            } else if (input.downPressed) {
-                if ((_player.x - _player.moveX * dash.distance) > 0 
-                    && (_player.x - _player.moveX * dash.distance) < _canvas.width - _player.width 
-                    && (_player.y - _player.moveY * dash.distance) > 0 
-                    && (_player.y - _player.moveY * dash.distance) < _canvas.height - _player.height) {
-                    dashSFX.play();
-                    _player.y -= (_player.moveY * dash.modifier) * dash.distance;
-                    _player.x -= (_player.moveX * dash.modifier) * dash.distance;
-                    _player.centerX -= (_player.moveX * dash.modifier) * dash.distance;
-                    _player.centerY -= (_player.moveY * dash.modifier) * dash.distance;
-                }
-            } else {
-                if ((_player.x + _player.moveX * dash.distance) > 0 
-                    && (_player.x + _player.moveX * dash.distance) < _canvas.width - _player.width 
-                    && (_player.y + _player.moveY * dash.distance) > 0 
-                    && (_player.y + _player.moveY * dash.distance) < _canvas.height - _player.height) {
-                    dashSFX.play();
-                    _player.y += (_player.moveY * dash.modifier) * dash.distance;
-                    _player.x += (_player.moveX * dash.modifier) * dash.distance;
-                    _player.centerX += (_player.moveX * dash.modifier) * dash.distance;
-                    _player.centerY += (_player.moveY * dash.modifier) * dash.distance;
-                }
+            let dashDirection = direction;
+            if (dashDirection === undefined) {
+                dashDirection = input.downPressed && !input.upPressed ? -1 : 1;
+            }
+            let dashX = facingX * dashDirection * dash.modifier * dash.distance;
+            let dashY = facingY * dashDirection * dash.modifier * dash.distance;
+            if ((_player.x + dashX) > 0
+                && (_player.x + dashX) < _canvas.width - _player.width
+                && (_player.y + dashY) > 0
+                && (_player.y + dashY) < _canvas.height - _player.height) {
+                let startX = _player.centerX;
+                let startY = _player.centerY;
+                dashSFX.play();
+                _player.x += dashX;
+                _player.y += dashY;
+                _player.centerX += dashX;
+                _player.centerY += dashY;
+                startMovementSkillEffect(_player, 'dash', [
+                    { x: startX, y: startY },
+                    { x: _player.centerX, y: _player.centerY },
+                ], '#85F0EB');
             }
             dash.canDash = false;
             _player.nextMoveTime = performance.now() + dash.cooldown;
         }
         if (flipTurn.canFlipTurn && flipTurn.chosen) {
-            if (input.upPressed || input.downPressed) {
-                if ((_player.x - _player.moveX * flipTurn.distance) > 0 
-                    && (_player.x - _player.moveX * flipTurn.distance) < _canvas.width - _player.width 
-                    && (_player.y - _player.moveY * flipTurn.distance) > 0 
-                    && (_player.y - _player.moveY * flipTurn.distance) < _canvas.height - _player.height) {
-                    dashSFX.play();
-                    _player.y -= (_player.moveY * flipTurn.modifier) * flipTurn.distance;
-                    _player.x -= (_player.moveX * flipTurn.modifier) * flipTurn.distance;
-                    _player.centerX -= (_player.moveX * flipTurn.modifier) * flipTurn.distance;
-                    _player.centerY -= (_player.moveY * flipTurn.modifier) * flipTurn.distance;
-                    _player.angle += Math.PI;
-                    _player.moveX = Math.sin(_player.angle) * playerStats.moveSpeed;
-                    _player.moveY = Math.cos(_player.angle) * playerStats.moveSpeed;
-                }
-            } else {
-                if ((_player.x - _player.moveX * flipTurn.distance) > 0 
-                    && (_player.x - _player.moveX * flipTurn.distance) < _canvas.width - _player.width 
-                    && (_player.y - _player.moveY * flipTurn.distance) > 0 
-                    && (_player.y - _player.moveY * flipTurn.distance) < _canvas.height - _player.height) {
-                    dashSFX.play();
-                    _player.y -= (_player.moveY * flipTurn.modifier) * flipTurn.distance;
-                    _player.x -= (_player.moveX * flipTurn.modifier) * flipTurn.distance;
-                    _player.centerX -= (_player.moveX * flipTurn.modifier) * flipTurn.distance;
-                    _player.centerY -= (_player.moveY * flipTurn.modifier) * flipTurn.distance;
-                    _player.angle += Math.PI;
-                    _player.moveX = Math.sin(_player.angle) * playerStats.moveSpeed;
-                    _player.moveY = Math.cos(_player.angle) * playerStats.moveSpeed;
-                }
+            let flipDirection = direction === undefined ? -1 : direction;
+            let flipX = facingX * flipDirection * flipTurn.modifier * flipTurn.distance;
+            let flipY = facingY * flipDirection * flipTurn.modifier * flipTurn.distance;
+            if ((_player.x + flipX) > 0
+                && (_player.x + flipX) < _canvas.width - _player.width
+                && (_player.y + flipY) > 0
+                && (_player.y + flipY) < _canvas.height - _player.height) {
+                let startX = _player.centerX;
+                let startY = _player.centerY;
+                dashSFX.play();
+                _player.x += flipX;
+                _player.y += flipY;
+                _player.centerX += flipX;
+                _player.centerY += flipY;
+                _player.angle += Math.PI;
+                _player.moveX = Math.sin(_player.angle) * playerStats.moveSpeed;
+                _player.moveY = -Math.cos(_player.angle) * playerStats.moveSpeed;
+                startMovementSkillEffect(_player, 'flip', [
+                    { x: startX, y: startY },
+                    { x: _player.centerX, y: _player.centerY },
+                ], '#C6FFF7');
             }
             flipTurn.canFlipTurn = false;
             _player.nextMoveTime = performance.now() + dash.cooldown;
         }
         if (fins.canRoll && fins.chosen) {
-            if (input.upPressed) {
-                let pivotX = _player.centerX + (Math.sin(_player.angle) * fins.pivotDistance);
-                let pivotY = _player.centerY - (Math.cos(_player.angle) * fins.pivotDistance);
-                let dx = _player.centerX - pivotX;
-                let dy = _player.centerY - pivotY;
-                let distance = Math.floor(Math.sqrt(dx * dx + dy * dy));
-                if (distance === 0) return;
-                let towardX = dx / distance;
-                let towardY = dy / distance;
-                let newX = towardX * Math.cos(-fins.distance) - towardY * Math.sin(-fins.distance);
-                let newY = towardX * Math.sin(-fins.distance) + towardY * Math.cos(-fins.distance);
-                let playerX = pivotX + (newX * distance);
-                let playerY = pivotY + (newY * distance);
-                if (playerX > _player.width / 2
-                    && playerX < _canvas.width - _player.width / 2
-                    && playerY > _player.height / 2
-                    && playerY < _canvas.height - _player.height / 2) {
-                    dashSFX.play();
-                    _player.angle -= fins.distance;
-                    _player.centerX = playerX
-                    _player.centerY = playerY
-                    _player.x = playerX - _player.width / 2;
-                    _player.y = playerY - _player.height / 2;
-                    
+            let rollDirection = direction === undefined
+                ? (input.downPressed && !input.upPressed ? 1 : -1)
+                : -direction;
+            if (direction === undefined) {
+                let strafeDirection = (input.rightPressed ? 1 : 0) - (input.leftPressed ? 1 : 0) + input.leftStickX;
+                if (strafeDirection < 0) {
+                    rollDirection = 1;
+                } else if (strafeDirection > 0) {
+                    rollDirection = -1;
                 }
-            } else if (input.downPressed) {
-                let pivotX = _player.centerX + (Math.sin(_player.angle) * fins.pivotDistance);
-                let pivotY = _player.centerY - (Math.cos(_player.angle) * fins.pivotDistance);
-                let dx = _player.centerX - pivotX;
-                let dy = _player.centerY - pivotY;
-                let distance = Math.floor(Math.sqrt(dx * dx + dy * dy));
-                if (distance === 0) return;
-                let towardX = dx / distance;
-                let towardY = dy / distance;
-                let newX = towardX * Math.cos(fins.distance) - towardY * Math.sin(fins.distance);
-                let newY = towardX * Math.sin(fins.distance) + towardY * Math.cos(fins.distance);
-                let playerX = pivotX + (newX * distance);
-                let playerY = pivotY + (newY * distance);
-                if (playerX > _player.width / 2
-                    && playerX < _canvas.width - _player.width / 2
-                    && playerY > _player.height / 2
-                    && playerY < _canvas.height - _player.height / 2) {
-                    dashSFX.play();
-                    _player.angle += fins.distance;
-                    _player.centerX = playerX
-                    _player.centerY = playerY
-                    _player.x = playerX - _player.width / 2;
-                    _player.y = playerY - _player.height / 2;
+            }
+
+            let pivotX = _player.centerX + (Math.sin(_player.angle) * fins.pivotDistance);
+            let pivotY = _player.centerY - (Math.cos(_player.angle) * fins.pivotDistance);
+            let dx = _player.centerX - pivotX;
+            let dy = _player.centerY - pivotY;
+            let distance = Math.floor(Math.sqrt(dx * dx + dy * dy));
+            if (distance === 0) return;
+            let towardX = dx / distance;
+            let towardY = dy / distance;
+            let rotation = fins.distance * rollDirection;
+            let newX = towardX * Math.cos(rotation) - towardY * Math.sin(rotation);
+            let newY = towardX * Math.sin(rotation) + towardY * Math.cos(rotation);
+            let playerX = pivotX + (newX * distance);
+            let playerY = pivotY + (newY * distance);
+            if (playerX > _player.width / 2
+                && playerX < _canvas.width - _player.width / 2
+                && playerY > _player.height / 2
+                && playerY < _canvas.height - _player.height / 2) {
+                let startAngle = Math.atan2(dy, dx);
+                let pathPoints = [];
+                for (let i = 0; i <= 8; i++) {
+                    let pathAngle = startAngle + (rotation * i / 8);
+                    pathPoints.push({
+                        x: pivotX + (Math.cos(pathAngle) * distance),
+                        y: pivotY + (Math.sin(pathAngle) * distance),
+                    });
                 }
-            } else {
-                let pivotX = _player.centerX + (Math.sin(_player.angle) * fins.pivotDistance);
-                let pivotY = _player.centerY - (Math.cos(_player.angle) * fins.pivotDistance);
-                let dx = _player.centerX - pivotX;
-                let dy = _player.centerY - pivotY;
-                let distance = Math.floor(Math.sqrt(dx * dx + dy * dy));
-                if (distance === 0) return;
-                let towardX = dx / distance;
-                let towardY = dy / distance;
-                let newX = towardX * Math.cos(-fins.distance) - towardY * Math.sin(-fins.distance);
-                let newY = towardX * Math.sin(-fins.distance) + towardY * Math.cos(-fins.distance);
-                let playerX = pivotX + (newX * distance);
-                let playerY = pivotY + (newY * distance);
-                if (playerX > _player.width / 2
-                    && playerX < _canvas.width - _player.width / 2
-                    && playerY > _player.height / 2
-                    && playerY < _canvas.height - _player.height / 2) {
-                    dashSFX.play();
-                    
-                    _player.angle -= fins.distance;
-                    _player.centerX = playerX
-                    _player.centerY = playerY
-                    _player.x = playerX - _player.width / 2;
-                    _player.y = playerY - _player.height / 2;
-                }
+                dashSFX.play();
+                _player.angle += rotation;
+                _player.centerX = playerX
+                _player.centerY = playerY
+                _player.x = playerX - _player.width / 2;
+                _player.y = playerY - _player.height / 2;
+                startMovementSkillEffect(_player, 'roll', pathPoints, '#72D6CF');
             }
             fins.canRoll = false;
             _player.nextMoveTime = performance.now() + dash.cooldown;

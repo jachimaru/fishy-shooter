@@ -18,38 +18,41 @@ export let countdownNumber = 3;
 
 let _canvas;
 let _ctx;
+export let upgradeSelect;
 
 export class SelectionScreen{
     constructor(options, title){
         this.options = options;
-        this.hoveredOption = null;
         this.y = _canvas.height/2;
         this.size = 100;
         this.title = title;
-        this.selectedOption = null;
+        this.lastMouseX = input.mouseX;
+        this.lastMouseY = input.mouseY;
+        this.resetSelection();
     }
     update(){
-        if (input.mouseX >= this.options[0].x
-            && input.mouseX <= this.options[0].x + this.size
-            && input.mouseY >= this.y
-            && input.mouseY <= this.y + this.size
-        ) {
-            this.hoveredOption = 0
-        } else if (input.mouseX >= this.options[1].x
-            && input.mouseX <= this.options[1].x + this.size
-            && input.mouseY >= this.y
-            && input.mouseY <= this.y + this.size
-        ) {
-            this.hoveredOption = 1
-        } else if (input.mouseX >= this.options[2].x
-            && input.mouseX <= this.options[2].x + this.size
-            && input.mouseY >= this.y
-            && input.mouseY <= this.y + this.size
-        ) {
-            this.hoveredOption = 2
-        } else {
-            this.hoveredOption = null;
+        if (input.mouseX === this.lastMouseX && input.mouseY === this.lastMouseY) return;
+        this.lastMouseX = input.mouseX;
+        this.lastMouseY = input.mouseY;
+
+        for (let i = 0; i < this.options.length; i++) {
+            if (input.mouseX >= this.options[i].x
+                && input.mouseX <= this.options[i].x + this.size
+                && input.mouseY >= this.y
+                && input.mouseY <= this.y + this.size) {
+                this.hoveredOption = i;
+                return;
+            }
         }
+    }
+    navigate(direction){
+        this.hoveredOption = (this.hoveredOption + direction + this.options.length) % this.options.length;
+    }
+    resetSelection(){
+        this.hoveredOption = 0;
+        this.selectedOption = null;
+        this.lastMouseX = input.mouseX;
+        this.lastMouseY = input.mouseY;
     }
     draw(){
         _ctx.clearRect(0, 0, _canvas.width, _canvas.height);
@@ -65,12 +68,19 @@ export class SelectionScreen{
         _ctx.fillStyle = 'white';
         _ctx.textAlign = 'center';
         _ctx.fillText(this.title, _canvas.width/2, 300);
+        _ctx.font = '20px Bagel Fat One';
+        _ctx.fillText('D-pad or mouse: select | Enter / bottom button: confirm', _canvas.width/2, 350);
     }
     drawOptions(){
-        this.options.forEach(option => {
+        this.options.forEach((option, index) => {
             const image = new Image();
             image.src = option.image;
             _ctx.drawImage(image, option.x, this.y);
+            if (index === this.hoveredOption) {
+                _ctx.strokeStyle = 'white';
+                _ctx.lineWidth = 4;
+                _ctx.strokeRect(option.x - 6, this.y - 6, this.size + 12, this.size + 12);
+            }
             _ctx.font = '24px Bagel Fat One';
             _ctx.fillStyle = 'white';
             _ctx.textAlign = 'center';
@@ -100,6 +110,31 @@ export class SelectionScreen{
         _ctx.fillText(option.abilityDescription, option.x + this.size / 2, this.y + 260);
     }
 };
+
+export class UpgradeSelectionScreen extends SelectionScreen {
+    constructor(options, title){
+        super(options, title);
+        this.size = 220;
+    }
+    drawOptions(){
+        this.options.forEach((option, index) => {
+            _ctx.fillStyle = '#ffffff20';
+            _ctx.fillRect(option.x, this.y, this.size, this.size);
+            _ctx.strokeStyle = index === this.hoveredOption ? 'white' : '#ffffff65';
+            _ctx.lineWidth = index === this.hoveredOption ? 4 : 2;
+            _ctx.strokeRect(option.x, this.y, this.size, this.size);
+            _ctx.font = '24px Bagel Fat One';
+            _ctx.fillStyle = 'white';
+            _ctx.textAlign = 'center';
+            _ctx.fillText(option.name, option.x + this.size / 2, this.y + 48, this.size - 16);
+            _ctx.font = '18px Bagel Fat One';
+            option.description.split('\n').forEach((line, lineIndex) => {
+                _ctx.fillText(line, option.x + this.size / 2, this.y + 96 + lineIndex * 30, this.size - 20);
+            });
+        });
+    }
+    drawTooltip(){}
+}
 
 export class AbilityIcon {
     constructor(x, y, image, progressFunction){
@@ -214,21 +249,8 @@ export function initUI(canvas, ctx) {
     ];
     mouthSelect = new SelectionScreen(attackOptions, 'Choose an Attack Ability.');
     moveSelect = new SelectionScreen(moveOptions, 'Choose a Movement Ability.');
+    upgradeSelect = new UpgradeSelectionScreen([], 'Choose an Upgrade');
 
-}
-
-export function drawStartScreen(player, bullets) {
-    _ctx.clearRect(0, 0, _canvas.width, _canvas.height);
-    _ctx.font = '64px Bagel Fat One';
-    _ctx.fillStyle = 'white';
-    _ctx.textAlign = 'center';
-    _ctx.fillText('FISHY SHOOTER', _canvas.width / 2, 64);
-    _ctx.font = '48px Bagel Fat One';
-    _ctx.fillText(`Press Enter to start game.`, _canvas.width / 2, _canvas.height / 2 + 48);
-    player.draw(_ctx);
-    player.update();
-    [...bullets].forEach(object => object.update());
-    [...bullets].forEach(object => object.draw(_ctx));
 }
 
 export function drawUI(playerHealth){
@@ -239,8 +261,12 @@ export function drawUI(playerHealth){
         _ctx.fillStyle = 'white';
         _ctx.textAlign = 'center';
         _ctx.fillText(`Health: ${playerHealth}`, 70, 25);
-        _ctx.fillText(`Wave: ${state.currentWave} / ${Math.floor(state.wavesThisLevel)}`, _canvas.width - 75, 25)
-        _ctx.fillText(`Enemies Defeated: ${state.enemiesDefeated} / ${state.enemiesThisWave}`, _canvas.width / 2, 25);
+        if (state.gameState === 'bossFight') {
+            _ctx.fillText(' ', _canvas.width / 2, 25);
+        } else {
+            _ctx.fillText(`Wave: ${state.currentWave} / ${Math.floor(state.wavesThisLevel)}`, _canvas.width - 75, 25)
+            _ctx.fillText(`Enemies Defeated: ${state.enemiesDefeated} / ${state.enemiesThisWave}`, _canvas.width / 2, 25);
+        }
         _ctx.fillText(`Level: ${state.currentLevel}`, _canvas.width - 60, _canvas.height - 25);
     } else if (input.isPaused) {
         drawPause();
@@ -252,7 +278,7 @@ export function drawUI(playerHealth){
         _ctx.textAlign = 'center';
         _ctx.fillText(`Game Over!`, _canvas.width / 2, _canvas.height / 2);
         _ctx.font = '24px Bagel Fat One';
-        _ctx.fillText(`press Enter to reset`, _canvas.width / 2, _canvas.height / 2 + 48)
+        _ctx.fillText(`press Enter or the bottom face button to reset`, _canvas.width / 2, _canvas.height / 2 + 48)
     }
     if (state.gameState === 'waveComplete') {
         _ctx.clearRect(0, 0, _canvas.width, _canvas.height)
@@ -268,12 +294,12 @@ export function drawUI(playerHealth){
         _ctx.textAlign = 'center';
         _ctx.fillText('Level Complete!', _canvas.width / 2, _canvas.height / 2);
         _ctx.font = '24px Bagel Fat One';
-        _ctx.fillText(`press Enter to proceed to next level.`, _canvas.width / 2, _canvas.height / 2 + 48);
+        _ctx.fillText(`press Enter or the bottom face button to proceed.`, _canvas.width / 2, _canvas.height / 2 + 48);
     }
 }
 
 export function drawPause() {
-    if (state.gameState === 'playing')
+    if (state.gameState === 'playing' || state.gameState === 'bossFight')
         {_ctx.clearRect(0, 0, _canvas.width, _canvas.height);
         _ctx.font = '48px Bagel Fat One';
         _ctx.fillStyle = 'white';
