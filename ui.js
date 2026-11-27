@@ -1,5 +1,6 @@
 import { input } from './input.js';
 import { state } from './state.js';
+import { roundedRectPath } from './canvasUtils.js';
 export let abilityIcon; //for ability icon class and initialize function
 export let shootIcon;
 export let dashImage = 'assets/graphics/dash.png';
@@ -77,9 +78,15 @@ export class SelectionScreen{
             image.src = option.image;
             _ctx.drawImage(image, option.x, this.y);
             if (index === this.hoveredOption) {
-                _ctx.strokeStyle = 'white';
-                _ctx.lineWidth = 4;
-                _ctx.strokeRect(option.x - 6, this.y - 6, this.size + 12, this.size + 12);
+                _ctx.save();
+                _ctx.shadowColor = 'rgba(126, 255, 242, 0.75)';
+                _ctx.shadowBlur = 18;
+                _ctx.strokeStyle = 'rgba(190, 255, 249, 0.72)';
+                _ctx.lineWidth = 6;
+                _ctx.beginPath();
+                _ctx.arc(option.x + this.size / 2, this.y + this.size / 2, this.size / 2 + 4, 0, Math.PI * 2);
+                _ctx.stroke();
+                _ctx.restore();
             }
             _ctx.font = '24px Bagel Fat One';
             _ctx.fillStyle = 'white';
@@ -118,11 +125,19 @@ export class UpgradeSelectionScreen extends SelectionScreen {
     }
     drawOptions(){
         this.options.forEach((option, index) => {
+            _ctx.save();
             _ctx.fillStyle = '#ffffff20';
-            _ctx.fillRect(option.x, this.y, this.size, this.size);
-            _ctx.strokeStyle = index === this.hoveredOption ? 'white' : '#ffffff65';
-            _ctx.lineWidth = index === this.hoveredOption ? 4 : 2;
-            _ctx.strokeRect(option.x, this.y, this.size, this.size);
+            roundedRectPath(_ctx, option.x, this.y, this.size, this.size, 16);
+            _ctx.fill();
+            _ctx.strokeStyle = index === this.hoveredOption ? 'rgba(190, 255, 249, 0.72)' : '#ffffff65';
+            _ctx.lineWidth = index === this.hoveredOption ? 3 : 2;
+            if (index === this.hoveredOption) {
+                _ctx.shadowColor = 'rgba(126, 255, 242, 0.75)';
+                _ctx.shadowBlur = 20;
+            }
+            roundedRectPath(_ctx, option.x, this.y, this.size, this.size, 16);
+            _ctx.stroke();
+            _ctx.restore();
             _ctx.font = '24px Bagel Fat One';
             _ctx.fillStyle = 'white';
             _ctx.textAlign = 'center';

@@ -1,6 +1,7 @@
 import { audioSettings, setBgmMuted, setBgmVolume, setSfxMuted, setSfxVolume } from './audio.js';
 import { input } from './input.js';
 import { state } from './state.js';
+import { roundedRectPath } from './canvasUtils.js';
 
 export class OptionsScreen {
     constructor(canvas, ctx) {
@@ -84,14 +85,22 @@ export class OptionsScreen {
         if (isControl && isCurrentControl) label += ' (Current)';
         if (item.id === 'bgmMute' && audioSettings.bgmMuted) label = 'Unmute BGM';
         if (item.id === 'sfxMute' && audioSettings.sfxMuted) label = 'Unmute SFX';
+        ctx.save();
         ctx.fillStyle = isCurrentControl ? '#167f78' : '#ffffff20';
-        ctx.fillRect(item.x, item.y, item.width, item.height);
-        ctx.strokeStyle = index === this.hoveredOption ? 'white' : '#ffffff65';
-        ctx.lineWidth = index === this.hoveredOption ? 4 : 2;
-        ctx.strokeRect(item.x, item.y, item.width, item.height);
+        roundedRectPath(ctx, item.x, item.y, item.width, item.height, 14);
+        ctx.fill();
+        ctx.strokeStyle = index === this.hoveredOption ? 'rgba(190, 255, 249, 0.72)' : '#ffffff65';
+        ctx.lineWidth = index === this.hoveredOption ? 3 : 2;
+        if (index === this.hoveredOption) {
+            ctx.shadowColor = 'rgba(126, 255, 242, 0.75)';
+            ctx.shadowBlur = 20;
+        }
+        roundedRectPath(ctx, item.x, item.y, item.width, item.height, 14);
+        ctx.stroke();
         ctx.font = '22px Bagel Fat One';
         ctx.fillStyle = 'white';
         ctx.fillText(label, item.x + item.width / 2, item.y + item.height / 2 + 8, item.width - 12);
+        ctx.restore();
     }
     activateHovered() {
         const item = this.items[this.hoveredOption];

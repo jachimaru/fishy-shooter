@@ -1,3 +1,5 @@
+import { roundedRectPath } from './canvasUtils.js';
+
 const titleButtons = [
     {
         id: 'start',
@@ -44,16 +46,22 @@ function bulletHitsButton(bullet, button) {
 }
 
 function drawButton(ctx, button) {
+    ctx.save();
     ctx.fillStyle = button.id === 'start' ? '#167f78' : '#51379b';
-    ctx.fillRect(button.x, button.y, button.width, button.height);
-    ctx.strokeStyle = 'white';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(button.x, button.y, button.width, button.height);
+    roundedRectPath(ctx, button.x, button.y, button.width, button.height, 18);
+    ctx.fill();
+    ctx.shadowColor = 'rgba(126, 255, 242, 0.55)';
+    ctx.shadowBlur = 12;
+    ctx.strokeStyle = 'rgba(190, 255, 249, 0.72)';
+    ctx.lineWidth = 2;
+    roundedRectPath(ctx, button.x, button.y, button.width, button.height, 18);
+    ctx.stroke();
     ctx.font = '28px Bagel Fat One';
     ctx.fillStyle = 'white';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(button.label, button.x + button.width / 2, button.y + button.height / 2);
+    ctx.restore();
 }
 
 export function drawTitleScreen(canvas, ctx, player, bullets) {
